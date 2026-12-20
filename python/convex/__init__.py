@@ -183,6 +183,12 @@ class QuerySetSubscription:
         return result
 
 
+def _unwrap(result: Any) -> Any:
+    if result["type"] == "convexerror":
+        raise ConvexError(result["message"], result["data"])
+    return result["value"]
+
+
 class ConvexClient:
     """WebSocket-based Convex Client.
 
@@ -224,6 +230,18 @@ class ConvexClient:
         if result["type"] == "convexerror":
             raise ConvexError(result["message"], result["data"])
         return result["value"]
+
+    async def aquery(self, name: str, args: FunctionArgs = None) -> Any:
+        """Awaitable `query`: no thread, no GIL held while waiting."""
+        return _unwrap(await self.client.query_async(name, coerce_args_to_convex(args)))
+
+    async def amutation(self, name: str, args: FunctionArgs = None) -> Any:
+        """Awaitable `mutation`: no thread, no GIL held while waiting."""
+        return _unwrap(await self.client.mutation_async(name, coerce_args_to_convex(args)))
+
+    async def aaction(self, name: str, args: FunctionArgs = None) -> Any:
+        """Awaitable `action`: no thread, no GIL held while waiting."""
+        return _unwrap(await self.client.action_async(name, coerce_args_to_convex(args)))
 
     def watch_all(self) -> QuerySetSubscription:
         """Return a QuerySetSubscription of all currently subscribed queries.

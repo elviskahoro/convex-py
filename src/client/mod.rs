@@ -95,22 +95,26 @@ pub struct PyConvexClient {
     client: ConvexClient,
 }
 
+fn function_result_to_py(py: Python<'_>, result: FunctionResult) -> PyResult<Py<PyAny>> {
+    match result {
+        FunctionResult::Value(v) => Ok(value_to_py_wrapped(py, v)),
+        FunctionResult::ErrorMessage(e) => Err(PyException::new_err(e)),
+        FunctionResult::ConvexError(v) => {
+            // pyo3 can't defined new custom exceptions when using the common abi
+            // `features = ["abi3"]` https://github.com/PyO3/pyo3/issues/1344
+            // so we define this error in Python. So just return a wrapped one.
+            Ok(convex_error_to_py_wrapped(py, v))
+        },
+    }
+}
+
 impl PyConvexClient {
     fn function_result_to_py_result(
         &mut self,
         py: Python<'_>,
         result: FunctionResult,
     ) -> PyResult<Py<PyAny>> {
-        match result {
-            FunctionResult::Value(v) => Ok(value_to_py_wrapped(py, v)),
-            FunctionResult::ErrorMessage(e) => Err(PyException::new_err(e)),
-            FunctionResult::ConvexError(v) => {
-                // pyo3 can't defined new custom exceptions when using the common abi
-                // `features = ["abi3"]` https://github.com/PyO3/pyo3/issues/1344
-                // so we define this error in Python. So just return a wrapped one.
-                Ok(convex_error_to_py_wrapped(py, v))
-            },
-        }
+        function_result_to_py(py, result)
     }
 
     fn block_on_and_check_signals<'a, T, E: ToString, F: Future<Output = Result<T, E>>>(
@@ -213,6 +217,63 @@ impl PyConvexClient {
         let args: BTreeMap<String, Value> = args.unwrap_or_default().0;
         let res = self.block_on_and_check_signals(|client| client.action(name, args))?;
         self.function_result_to_py_result(py, res)
+    }
+
+    /// Awaitable `query`: runs on the shared tokio runtime and never holds the GIL or blocks a Python thread.
+    #[pyo3(signature = (name, args=None))]
+    pub fn query_async<'py>(
+        &self,
+        py: Python<'py>,
+        name: String,
+        args: Option<FunctionArgsWrapper>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut client = self.client.clone();
+        let args: BTreeMap<String, Value> = args.unwrap_or_default().0;
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let res = client
+                .query(&name, args)
+                .await
+                .map_err(|e| PyException::new_err(e.to_string()))?;
+            Python::attach(|py| function_result_to_py(py, res))
+        })
+    }
+
+    /// Awaitable `mutation` (see `query_async`).
+    #[pyo3(signature = (name, args=None))]
+    pub fn mutation_async<'py>(
+        &self,
+        py: Python<'py>,
+        name: String,
+        args: Option<FunctionArgsWrapper>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut client = self.client.clone();
+        let args: BTreeMap<String, Value> = args.unwrap_or_default().0;
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let res = client
+                .mutation(&name, args)
+                .await
+                .map_err(|e| PyException::new_err(e.to_string()))?;
+            Python::attach(|py| function_result_to_py(py, res))
+        })
+    }
+
+    /// Awaitable `action` (see `query_async`).
+    #[pyo3(signature = (name, args=None))]
+    pub fn action_async<'py>(
+        &self,
+        py: Python<'py>,
+        name: String,
+        args: Option<FunctionArgsWrapper>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let mut client = self.client.clone();
+        let args: BTreeMap<String, Value> = args.unwrap_or_default().0;
+        pyo3_async_runtimes::tokio::future_into_py(py, async move {
+            let res = client
+                .action(&name, args)
+                .await
+                .map_err(|e| PyException::new_err(e.to_string()))?;
+            Python::attach(|py| function_result_to_py(py, res))
+        })
     }
 
     /// Get a consistent view of the results of every query the client is
